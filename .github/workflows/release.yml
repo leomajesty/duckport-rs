@@ -4,6 +4,13 @@ on:
   push:
     tags:
       - "v*"
+  # Build the binaries of an existing tag again and attach the ones its release lacks
+  # (a job failed, or a runner image was retired after the tag was pushed).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag, e.g. v1.3.0"
+        required: true
 
 permissions:
   contents: write
@@ -15,13 +22,19 @@ jobs:
         include:
           - os: ubuntu-22.04
             artifact: duckport-server-linux-x86_64
-          - os: macos-14
+          - os: macos-15
             artifact: duckport-server-macos-aarch64
 
     runs-on: ${{ matrix.os }}
 
+    env:
+      # macOS only: keep the binary runnable on the systems the macos-14 builds ran on
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -44,5 +57,8 @@ jobs:
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: ${{ matrix.artifact }}
+          # a published binary is never replaced: deploy.sh compares its sha256
+          overwrite_files: false
           generate_release_notes: true
