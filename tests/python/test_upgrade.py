@@ -257,7 +257,7 @@ def main():
     hr("disk: free blocks inside the file count for the rebuild, not for the backup")
     GB = 10 ** 9
     fatal, warn = backup.disk_plan(free=7 * GB, reusable=21 * GB, rebuild=21 * GB, backup=48 * GB)
-    assert fatal is None and warn and "备份" in warn, (fatal, warn)      # rmt.ctb2 after a rolled-back rebuild
+    assert fatal is None and warn and "备份" in warn, (fatal, warn)      # a small server after a rolled-back rebuild
     fatal, warn = backup.disk_plan(free=7 * GB, reusable=0, rebuild=21 * GB, backup=48 * GB)
     assert fatal and "磁盘不足" in fatal and "可复用" not in fatal, fatal   # the same box before: nothing reusable
     fatal, warn = backup.disk_plan(free=100 * GB, reusable=0, rebuild=21 * GB, backup=48 * GB)
@@ -270,7 +270,7 @@ def main():
     assert memory.parse_size("3.7 GiB") == int(3.7 * G) and memory.parse_size("8GB") == 8 * 10 ** 9 \
         and memory.parse_size("953.6 MiB") == int(953.6 * 1024 ** 2) and memory.parse_size("junk") is None
     M = 1024 ** 2
-    # grid102 at the second kill: 3.8 GB box, 1.26 GB available, DuckDB holding 473 MiB, 8GB configured
+    # a 3.8 GB box at the second kill: 1.26 GB available, DuckDB holding 473 MiB, 8GB configured
     assert memory.suggest(3831 * M, 1258 * M, 473 * M) == 768 * M, "half of (available + held), in 256 MiB steps"
     assert memory.budget(8 * G, 3831 * M, 1258 * M, 473 * M) == 768 * M
     assert memory.budget(8 * G, 64 * G, 60 * G, 0) == 8 * G, "a limit the host can honour is kept"

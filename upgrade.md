@@ -13,7 +13,7 @@ sudo duckport upgrade --proxy http://localhost:1082          # 执行
 
 1. **服务端**：`git pull`（或 checkout `--to` 指定的 tag），然后用拉下来的新 CLI 继续；`deploy.sh` 取 `v<Cargo.toml 中的版本>` 的 release binary（没有对应 release 时在本机编译）。binary 或运行中的版本变了才重启服务端，重启期间停止 ingestor。
 2. **插件**：每个实例从 registry 记录的来源重新安装（同级目录有插件源码时用本地源码），版本变了就重启；第 1 步停掉的实例在这里启动。
-3. **数据**：和 `duckport doctor` 做同样的检查，逐项修正（规则见 [升级对齐方案](http://192.168.9.20:8088/duckport-upgrade-reconcile-plan.html)）。只有在线修正时 ingestor 不停；需要停写时，所有修正在一个窗口里完成：停止 ingestor（服务端不停）→ 备份 → 修正 → 启动 ingestor → 复检。
+3. **数据**：和 `duckport doctor` 做同样的检查，逐项修正。只有在线修正时 ingestor 不停；需要停写时，所有修正在一个窗口里完成：停止 ingestor（服务端不停）→ 备份 → 修正 → 启动 ingestor → 复检。
 
 只做第 3 步：`sudo duckport upgrade --data`。
 
@@ -56,9 +56,9 @@ systemd unit 名为 `dp2-server`、`dp2-ingestor@<实例>`；unit 前缀和 CLI 
 
 - **样本库**（`tests/fixtures/build_fixtures.py`，CI 中每次运行）：用各历史版本的服务端 release binary 和插件对应提交的代码生成 F1–F6——v1.0.1 + 插件首版、v1.0.4 + 插件 0.1.0（exginfo 膨胀、损坏行、staging 残留）、服务端新插件旧、表已去主键插件旧、当前目标状态、带主键的未知表。`tests/python/test_fixtures.py` 对每个样本库：升级后 doctor 零差异、第二次什么都不做，并逐表核对“升级后行数 + 隔离文件行数 = 升级前行数”，行哈希之和同样相等。
 - **沙箱端到端**（`tests/e2e/upgrade_sandbox.sh`）：在同一台机器上装第二套（v1.0.4 + 插件 0.1.0，真实采集 Binance 数据），执行 `duckport upgrade`，检查服务端重启到新版本、插件重装并在运行、数据对齐、ingestor 升级后继续写入、第二次执行什么都不做。
-- **大规模**：在 pro.studio 升级前备份（186 GB）的副本上执行，结果见下。
+- **大规模**：在主服务器升级前备份（186 GB）的副本上执行，结果见下。
 
-2026-10-26 在 pro.studio 升级前备份的副本上实测（服务端用当前代码，内存上限 16 GB）：
+2026-10-26 在主服务器升级前备份的副本上实测（服务端用当前代码，内存上限 16 GB）：
 
 | 项目 | 结果 |
 |---|---|

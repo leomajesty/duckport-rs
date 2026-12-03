@@ -2,10 +2,10 @@
 
 A server.env written for a bigger box (the installer's default used to be a flat 8 GB)
 leaves DuckDB believing it may use more than the host has. It then never spills to disk,
-and the kernel kills the server in the middle of a rebuild: grid102 has 3.8 GB, a limit
+and the kernel kills the server in the middle of a rebuild: a 3.8 GB machine had a limit
 of 8 GB, and died at 2.4 GB RSS while copying usdt_perp_5m.
 
-The machine's total is the wrong yardstick: grid102 also runs a 1 GB panel, and half of
+The machine's total is the wrong yardstick: that machine also runs a 1 GB panel, and half of
 its 3.8 GB (2 GB) is exactly where the first kill happened. What counts is what the OS can
 actually hand out -- MemAvailable plus what DuckDB already holds -- and DuckDB's process
 is a few hundred MB bigger than its buffer pool. So the budget is half of that sum,
