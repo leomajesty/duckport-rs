@@ -77,7 +77,7 @@ def copy_table(dp, table, time_col: Optional[str]) -> int:
         if src_n != dst_n:
             raise RuntimeError(f"data.{table} 行数不一致：{src_n} vs {dst_n}")
     except Exception as e:
-        # A copy that dies half-way (disk full on rmt.ctb2, the server killed) must not leave the
+        # A copy that dies half-way (disk full on a small server, the server killed) must not leave the
         # half-filled twin behind: dropped and checkpointed, its blocks are free again for the
         # retry instead of waiting for the next run or a --rollback. The original is untouched.
         raise RuntimeError(f"{str(e).splitlines()[0]}；{_discard(dp, dst)}") from e

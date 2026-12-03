@@ -13,7 +13,7 @@ REPO="sjmc-quant/duckport-rs"
 
 # 安装目录。已有部署就沿用它记录的仓库位置；否则以 root 安装时放到 /opt/duckport/src，而不是
 # /root 下：/root 对其他用户不可进入，而 duckport 命令要读仓库里的脚本，非 root 用户就用不了
-# doctor / retention / status 的 retention 部分（grid102 就是这样装出来的）。
+# doctor / retention / status 的 retention 部分（有台机器就是这样装出来的）。
 _recorded_repo() {
   local f
   for f in /opt/duckport/repo_dir "$HOME/.duckport/repo_dir"; do

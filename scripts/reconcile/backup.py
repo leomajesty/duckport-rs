@@ -4,7 +4,7 @@ The backup is `COPY FROM DATABASE` into a new database file next to the live one
 consistent copy taken by the server itself (ingestors are stopped, the server keeps
 running). Restoring it is a file swap with the server stopped.
 
-Costs measured on pro.studio (DuckDB 1.5.6): tables without indexes copy at ~2 GB/s with
+Costs measured on the main server (DuckDB 1.5.6): tables without indexes copy at ~2 GB/s with
 little memory; tables with a PRIMARY KEY rebuild their index in the copy, ~1.5M rows/s
 and ~50–100 bytes of memory per row.
 """
@@ -23,7 +23,7 @@ COPY_BYTES_PER_S = 2e9
 KEYED_ROWS_PER_S = 1.5e6
 INDEX_BYTES_PER_ROW = 100
 BASE_MEMORY = 1 << 30
-# Rebuilding 1.96 billion keyed rows on pro.studio (2026-10-26): 15M rows/s, and the
+# Rebuilding 1.96 billion keyed rows on the main server (2026-10-26): 15M rows/s, and the
 # constraint-free copy took 0.57 of the space the keyed tables used (no index, no deleted rows).
 REBUILD_ROWS_PER_S = 15e6
 KEYED_DATA_SHARE = 0.6
@@ -98,7 +98,7 @@ def estimate(dp, state: State, findings: List[Finding], db_path: str) -> Resourc
         "SELECT block_size FROM pragma_database_size() WHERE database_name = current_database()") or 0
     used = (size.get("used_blocks") or 0) * block_size
     # Blocks freed by earlier DROPs (a rolled-back rebuild, retention) stay in the file and are
-    # handed out before it grows: rmt.ctb2 had 20 GB of them and 7 GB of disk, which is enough.
+    # handed out before it grows: a small server had 20 GB of them and 7 GB of disk, which is enough.
     res.reusable = (size.get("free_blocks") or 0) * block_size
     # estimated_size also counts deleted rows; copies carry only the live ones
     physical_total = sum(t.estimated_size for t in state.tables.values()) or 1

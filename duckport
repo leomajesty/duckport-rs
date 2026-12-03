@@ -439,7 +439,7 @@ PYEOF
   fi
   echo -e "\n${BOLD}Retention${NC}"
   # 这一行只能从 server.env 读：服务端只在启动时读配置，之后改的文件对运行中的进程无效。
-  # 文件比服务端启动晚就说出来，别让人以为改完就生效了（grid102 上改完没重启，status 却显示 enabled）。
+  # 文件比服务端启动晚就说出来，别让人以为改完就生效了（有台机器上改完没重启，status 却显示 enabled）。
   local started env_mtime stale_env=0
   started=$(_server_started_epoch); env_mtime=$(_file_mtime "$DEPLOY_OPT/server.env")
   [[ -n "$started" && -n "$env_mtime" && "$env_mtime" -gt "$started" ]] && stale_env=1
@@ -1295,7 +1295,7 @@ _server_rss_bytes() {
 }
 
 # 本机现在能承受的上限：(可用 + 服务端已占) 的一半，不超过本机内存的一半，按 256 MiB 取整，最少 512 MiB。
-# 总内存的一半不可靠：grid102 的 3.8 GB 里另有一个 1 GB 的面板进程，一半（2GB）正是第一次被杀的位置。
+# 总内存的一半不可靠：一台 3.8 GB 的机器上另有一个 1 GB 的面板进程，一半（2GB）正是第一次被杀的位置。
 _suggest_memory_limit() {
   local total avail rss b
   total=$(_host_mem_bytes); avail=$(_host_mem_available_bytes); rss=$(_server_rss_bytes)
@@ -1311,7 +1311,7 @@ _gib() { awk -v b="$1" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'; }
 
 # server.env 的 DUCKPORT_DUCKDB_MEMORY_LIMIT 超过本机内存时输出 "<配置值> <建议值>"，否则返回 1。
 # 超过本机内存的上限让 DuckDB 以为内存够用而不落盘，重建这类大操作会被内核 OOM 杀掉
-# （grid102：3.8 GB 内存配了 8GB）。建议值见 _suggest_memory_limit；upgrade.py 在停写窗口内
+# （一台 3.8 GB 内存的机器配了 8GB）。建议值见 _suggest_memory_limit；upgrade.py 在停写窗口内
 # 也按同一公式临时降低上限兜底，但平时运行也该是合理的值。
 _memory_limit_over() {
   local cfg total limit suggest
