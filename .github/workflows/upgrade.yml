@@ -48,7 +48,7 @@ jobs:
         run: cargo build --release --bin duckport-server
 
       - name: Unit tests
-        run: cargo test -p duckport-server
+        run: cargo test -p duckport-server -p duckport-viewer
 
       - uses: astral-sh/setup-uv@v5
 

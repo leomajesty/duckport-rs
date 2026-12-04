@@ -1,0 +1,34 @@
+[package]
+name = "duckport-viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Read-only web viewer for duckport: tables, watermarks and K-line charts"
+
+[[bin]]
+name = "duckport-viewer"
+path = "src/main.rs"
+
+[dependencies]
+arrow.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
+arrow-flight.workspace = true
+tonic.workspace = true
+
+tokio.workspace = true
+futures.workspace = true
+
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+
+# Already in Cargo.lock through tonic; only the HTTP/1 server and query-string parsing are enabled.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+base64 = "0.22"

@@ -3,6 +3,8 @@
 #
 # 职责：配置环境（目录、binary、Python 包、systemd unit）
 #       不启动、不停止任何服务
+#       binary 有两个：duckport-server，和只读网页查看器 duckport-viewer（装好但不启用，
+#       duckport start viewer 才启用；取不到 viewer 不影响服务端的安装）
 #
 # 用法：
 #   ./deploy.sh                        # 安装 / 升级（自动 MD5 检测）
@@ -13,7 +15,7 @@
 #   GITHUB_REPO, RELEASE_TAG
 #   DB_PATH, LISTEN_ADDR, READ_POOL_SIZE, MEMORY_LIMIT
 #   DEPLOY_OPT, DEPLOY_DATA, DUCKPORT_UNIT_PREFIX, DUCKPORT_CLI_DIR（同机第二套部署）
-#   DUCKPORT_SERVER_BIN（离线安装：用这个 binary，不从 GitHub 下载）
+#   DUCKPORT_SERVER_BIN（离线安装：用这个 binary，不从 GitHub 下载；同目录下有 duckport-viewer 就一起装）
 
 set -euo pipefail
 
@@ -142,16 +144,17 @@ fi
 
 # ─── 辅助：获取 Release binary 的 URL 和 sha256 ─────────────────────────────
 
+# 参数：binary 名（duckport-server / duckport-viewer）。
 # 输出 "<url> <sha256>"；sha256 是 GitHub 为每个 release 文件算好的 digest，拿不到时为空。
 _release_asset() {
-  local api_url asset_name
+  local bin="$1" api_url asset_name
   if [[ "$OS" == "Darwin" ]]; then
     # uname -m 在 Apple Silicon 返回 arm64，release 产物命名用 aarch64
     local norm_arch
     norm_arch="$([[ "$ARCH" == "arm64" ]] && echo "aarch64" || echo "$ARCH")"
-    asset_name="duckport-server-macos-${norm_arch}"
+    asset_name="${bin}-macos-${norm_arch}"
   else
-    asset_name="duckport-server-linux-${ARCH}"
+    asset_name="${bin}-linux-${ARCH}"
   fi
   if [[ "$RELEASE_TAG" == "latest" ]]; then
     api_url="https://api.github.com/repos/${GITHUB_REPO}/releases/latest"
@@ -172,7 +175,9 @@ _release_asset() {
 # ─── 辅助：本机编译回落 ───────────────────────────────────────────────────────
 
 _build_from_source() {
+  # 参数：binary 名（默认 duckport-server）
   # 所有诊断输出走 stderr，只有最终路径走 stdout（供调用方 $(...) 捕获）
+  local bin_name="${1:-duckport-server}"
   info "回落：在本机编译（首次含 DuckDB bundled，约需 2-5 分钟）..." >&2
   export PATH="$HOME/.cargo/bin:$PATH"
   if ! command -v cargo &>/dev/null; then
@@ -181,8 +186,8 @@ _build_from_source() {
     export PATH="$HOME/.cargo/bin:$PATH"
   fi
   ok "Rust: $(rustc --version)" >&2
-  cargo build --release --bin duckport-server --manifest-path "$REPO_DIR/Cargo.toml" >&2
-  local bin="${CARGO_TARGET_DIR:-$REPO_DIR/target}/release/duckport-server"
+  cargo build --release --bin "$bin_name" --manifest-path "$REPO_DIR/Cargo.toml" >&2
+  local bin="${CARGO_TARGET_DIR:-$REPO_DIR/target}/release/${bin_name}"
   [[ -f "$bin" ]] || { fail "编译完成但找不到产物：$bin" >&2; exit 1; }
   echo "$bin"
 }
@@ -203,9 +208,9 @@ INSTALLED_BIN="$DEPLOY_BIN/duckport-server"
 TMP_BIN="$(mktemp)"
 trap 'rm -f "$TMP_BIN"' EXIT
 
-BINARY_URL=""; BINARY_SHA256=""
+BINARY_URL=""; BINARY_SHA256=""; BUILT_FROM_SOURCE=""
 if [[ -z "${DUCKPORT_SERVER_BIN:-}" ]]; then
-  read -r BINARY_URL BINARY_SHA256 <<< "$(_release_asset || true)" || true
+  read -r BINARY_URL BINARY_SHA256 <<< "$(_release_asset duckport-server || true)" || true
 fi
 
 if [[ -n "${DUCKPORT_SERVER_BIN:-}" ]]; then
@@ -231,8 +236,9 @@ elif [[ -n "$BINARY_URL" ]]; then
   fi
 else
   info "GitHub Release 暂无预构建包，尝试本机编译..."
-  SRC_BIN=$(_build_from_source)
+  SRC_BIN=$(_build_from_source duckport-server)
   cp "$SRC_BIN" "$TMP_BIN"
+  BUILT_FROM_SOURCE=1
 fi
 
 if [[ -n "$TMP_BIN" ]]; then
@@ -252,6 +258,64 @@ if [[ -n "$TMP_BIN" ]]; then
     ok "binary 已安装：$INSTALLED_BIN ($(ls -lh "$INSTALLED_BIN" | awk '{print $5}'))"
   fi
 fi
+
+# ─── Step 2b：获取 duckport-viewer binary（只读网页查看器）───────────────────
+# 与服务端同一个 release。取不到（老版本没有、下载失败、校验不符）只提示不退出：
+# viewer 不影响数据服务，下次升级再装。装好后不启用，duckport start viewer 才启用。
+
+step "获取 duckport-viewer binary"
+
+_install_viewer() {
+  local dest="$DEPLOY_BIN/duckport-viewer" tmp url="" sha="" src_dir built
+  tmp="$(mktemp)"
+  if [[ -n "${DUCKPORT_SERVER_BIN:-}" ]]; then
+    src_dir="$(dirname "$DUCKPORT_SERVER_BIN")"
+    if [[ ! -f "${src_dir}/duckport-viewer" ]]; then
+      skip "离线安装：${src_dir} 下没有 duckport-viewer，跳过"
+      rm -f "$tmp"; return 0
+    fi
+    info "使用本地 binary：${src_dir}/duckport-viewer"
+    cp "${src_dir}/duckport-viewer" "$tmp"
+  else
+    read -r url sha <<< "$(_release_asset duckport-viewer || true)" || true
+    if [[ -n "$sha" && -f "$dest" && "$(sha256_of "$dest")" == "$sha" ]]; then
+      skip "binary 未变化（sha256 与 release 一致），跳过下载"
+      rm -f "$tmp"; return 0
+    elif [[ -n "$url" ]]; then
+      info "下载：$url"
+      if ! curl -fL --progress-bar \
+          ${GITHUB_TOKEN:+-H "Authorization: Bearer ${GITHUB_TOKEN}"} \
+          "$url" -o "$tmp"; then
+        info "⚠ 下载失败，这次不装 duckport-viewer"
+        rm -f "$tmp"; return 0
+      fi
+      echo
+      if [[ -n "$sha" && "$(sha256_of "$tmp")" != "$sha" ]]; then
+        info "⚠ 下载的 duckport-viewer 与 release 记录的 sha256 不符，未替换"
+        rm -f "$tmp"; return 0
+      fi
+    elif [[ -n "$BUILT_FROM_SOURCE" ]]; then
+      if ! built=$(_build_from_source duckport-viewer); then
+        info "⚠ 编译 duckport-viewer 失败，这次不装"
+        rm -f "$tmp"; return 0
+      fi
+      cp "$built" "$tmp"
+    else
+      skip "这个 release 没有 duckport-viewer（v1.3.0 及更早的版本没有），跳过"
+      rm -f "$tmp"; return 0
+    fi
+  fi
+  # 755：viewer 的 systemd unit 用临时用户（DynamicUser）运行，要能执行
+  chmod 755 "$tmp"
+  if [[ -f "$dest" && "$(md5_of "$dest")" == "$(md5_of "$tmp")" ]]; then
+    skip "binary 未变化（MD5 相同），跳过替换"
+    rm -f "$tmp"
+  else
+    mv "$tmp" "$dest"
+    ok "duckport-viewer 已安装：$dest"
+  fi
+}
+_install_viewer
 
 # ─── Step 3：写配置文件（已存在则跳过）──────────────────────────────────────
 
@@ -279,6 +343,9 @@ DUCKPORT_DUCKDB_MEMORY_LIMIT=${MEMORY_LIMIT}
 DUCKPORT_RETENTION_ENABLED=false
 DUCKPORT_RETENTION_DRY_RUN=true
 RUST_LOG=info
+# 只读网页查看器（duckport start viewer 启用）：监听地址、访问口令（HTTP Basic，留空不设）
+# DUCKPORT_VIEWER_LISTEN=0.0.0.0:8816
+# DUCKPORT_VIEWER_PASSWORD=
 EOF
 
 # ─── Step 4：确保 uv 可用（duckport install 依赖它）─────────────────────────
@@ -379,10 +446,35 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 SVCEOF
 
+  # ${UNIT_PREFIX}-viewer.service：只读网页查看器。不依赖服务端进程（服务端重启时它照常运行，
+  # 页面提示连不上）；用临时用户运行，只能读文件系统。注册但不 enable，duckport start viewer 才启用。
+  cat > "/etc/systemd/system/${UNIT_PREFIX}-viewer.service" << SVCEOF
+[Unit]
+Description=duckport viewer (read-only web UI)
+After=network-online.target ${UNIT_PREFIX}-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=${DEPLOY_OPT}/server.env
+ExecStart=${DEPLOY_BIN}/duckport-viewer
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+SVCEOF
+
   systemctl daemon-reload
   systemctl enable "${UNIT_PREFIX}-server" 2>/dev/null || true
   ok "${UNIT_PREFIX}-server.service 已注册并 enable"
   ok "${UNIT_PREFIX}-ingestor@.service (template) 已注册"
+  ok "${UNIT_PREFIX}-viewer.service 已注册（未启用：duckport start viewer）"
 
 else
   # ── macOS：launchd plist（PLIST_DIR 已在默认配置块中按平台设置）────────────
@@ -433,6 +525,48 @@ RUNEOF
 </plist>
 PLISTEOF
   ok "com.duckport.server.plist 已写入 $PLIST_DIR"
+
+  # viewer：同样由 wrapper 读 server.env；RunAtLoad=false，由 duckport start viewer 触发
+  cat > "$DEPLOY_BIN/viewer-run" << RUNEOF
+#!/usr/bin/env bash
+set -a
+source ${DEPLOY_OPT}/server.env
+set +a
+exec ${DEPLOY_BIN}/duckport-viewer
+RUNEOF
+  chmod +x "$DEPLOY_BIN/viewer-run"
+
+  cat > "$PLIST_DIR/com.duckport.viewer.plist" << PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.duckport.viewer</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${DEPLOY_BIN}/viewer-run</string>
+  </array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>Crashed</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>${LOG_DIR}/viewer.log</string>
+  <key>StandardErrorPath</key>
+  <string>${LOG_DIR}/viewer.err</string>
+  <key>WorkingDirectory</key>
+  <string>${DEPLOY_OPT}</string>
+</dict>
+</plist>
+PLISTEOF
+  ok "com.duckport.viewer.plist 已写入 ${PLIST_DIR}（未启用：duckport start viewer）"
   ok "（ingestor plist 将在 duckport install 时按实例生成）"
 fi
 
@@ -530,6 +664,9 @@ echo -e "${BOLD}${GREEN}══════════════════�
 echo -e "${BOLD}${GREEN}  环境配置完成${NC}"
 echo -e "${BOLD}${GREEN}══════════════════════════════════════════${NC}"
 printf "  %-20s %s\n" "binary："      "$INSTALLED_BIN"
+if [[ -x "$DEPLOY_BIN/duckport-viewer" ]]; then
+  printf "  %-20s %s\n" "viewer：" "${DEPLOY_BIN}/duckport-viewer（duckport start viewer 启用）"
+fi
 printf "  %-20s %s\n" "server.env：" "$DEPLOY_OPT/server.env"
 printf "  %-20s %s\n" "数据库："      "$DB_PATH"
 echo ""
