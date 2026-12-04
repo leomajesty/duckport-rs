@@ -559,36 +559,56 @@ async fn series(State(st): State<Arc<AppState>>, Query(q): Params, uri: Uri) -> 
 
 // ─── static files ────────────────────────────────────────────────────────────
 
-const INDEX_HTML: &str = include_str!("../static/index.html");
-const APP_JS: &str = include_str!("../static/app.js");
-const APP_CSS: &str = include_str!("../static/app.css");
-const UPLOT_JS: &str = include_str!("../static/vendor/uPlot.iife.min.js");
-const UPLOT_CSS: &str = include_str!("../static/vendor/uPlot.min.css");
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
 
-fn asset(body: &'static str, ctype: &'static str) -> Response {
+/// Every file the page uses: (path under static/, content type, compiled-in copy).
+/// Only these are served, from the binary or from `DUCKPORT_VIEWER_STATIC_DIR`.
+const ASSETS: &[(&str, &str, &str)] = &[
+    ("index.html", "text/html; charset=utf-8", include_str!("../static/index.html")),
+    ("app.js", JS, include_str!("../static/app.js")),
+    ("charts.js", JS, include_str!("../static/charts.js")),
+    ("app.css", CSS, include_str!("../static/app.css")),
+    ("vendor/uPlot.iife.min.js", JS, include_str!("../static/vendor/uPlot.iife.min.js")),
+    ("vendor/uPlot.min.css", CSS, include_str!("../static/vendor/uPlot.min.css")),
+];
+
+async fn asset(st: &AppState, name: &str) -> Response {
+    let Some(&(_, ctype, embedded)) = ASSETS.iter().find(|(n, _, _)| *n == name) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("not found"))
+            .unwrap();
+    };
+    if let Some(dir) = &st.cfg.static_dir {
+        // Read on every request so an edit shows up on reload; fall back to the
+        // compiled-in copy when the file is missing.
+        match tokio::fs::read(dir.join(name)).await {
+            Ok(body) => {
+                return Response::builder()
+                    .header(header::CONTENT_TYPE, ctype)
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(Body::from(body))
+                    .unwrap();
+            }
+            Err(e) => warn!(file = name, error = %e, "static file not readable from DUCKPORT_VIEWER_STATIC_DIR; using the built-in copy"),
+        }
+    }
     Response::builder()
         .header(header::CONTENT_TYPE, ctype)
         .header(header::CACHE_CONTROL, "no-cache")
         .header(header::ETAG, format!("\"{VERSION}\""))
-        .body(Body::from(body))
+        .body(Body::from(embedded))
         .unwrap()
 }
 
-async fn index() -> Response {
-    asset(INDEX_HTML, "text/html; charset=utf-8")
+async fn index(State(st): State<Arc<AppState>>) -> Response {
+    asset(&st, "index.html").await
 }
 
-async fn static_file(uri: Uri) -> Response {
-    match uri.path() {
-        "/static/app.js" => asset(APP_JS, "text/javascript; charset=utf-8"),
-        "/static/app.css" => asset(APP_CSS, "text/css; charset=utf-8"),
-        "/static/vendor/uPlot.iife.min.js" => asset(UPLOT_JS, "text/javascript; charset=utf-8"),
-        "/static/vendor/uPlot.min.css" => asset(UPLOT_CSS, "text/css; charset=utf-8"),
-        _ => Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Body::from("not found"))
-            .unwrap(),
-    }
+async fn static_file(State(st): State<Arc<AppState>>, uri: Uri) -> Response {
+    let name = uri.path().strip_prefix("/static/").unwrap_or("");
+    asset(&st, name).await
 }
 
 // ─── password and headers ────────────────────────────────────────────────────
@@ -678,6 +698,34 @@ mod tests {
         h.insert(header::AUTHORIZATION, "Bearer x".parse().unwrap());
         assert!(!password_ok(&h, "pw"));
     }
+
+    #[tokio::test]
+    async fn static_files_from_dir_and_whitelist() {
+        let dir = std::env::temp_dir().join(format!("duckport-viewer-static-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("charts.js"), "// edited").unwrap();
+        std::fs::write(dir.join("secret.txt"), "no").unwrap();
+        let cfg = Config {
+            flight_uri: "http://127.0.0.1:1".into(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            password: None,
+            static_dir: Some(dir.clone()),
+        };
+        let st = AppState::new(cfg).unwrap();
+        let body = |r: Response| async move { axum::body::to_bytes(r.into_body(), 1 << 22).await.unwrap() };
+        // edited file on disk wins, and is not cached by the browser
+        let r = asset(&st, "charts.js").await;
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(&body(r).await[..], b"// edited");
+        // missing on disk: the built-in copy
+        assert_eq!(&body(asset(&st, "app.css").await).await[..], APP_CSS_FOR_TEST.as_bytes());
+        // only listed files, never arbitrary paths
+        assert_eq!(asset(&st, "secret.txt").await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(asset(&st, "../Cargo.toml").await.status(), StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    const APP_CSS_FOR_TEST: &str = include_str!("../static/app.css");
 
     #[test]
     fn catalog_types() {

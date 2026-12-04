@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
 
@@ -23,6 +24,9 @@ pub struct Config {
     pub listen: SocketAddr,
     /// HTTP Basic password; `None` means no password.
     pub password: Option<String>,
+    /// Serve the page files from this directory instead of the copies compiled
+    /// into the binary (for working on the front end without rebuilding).
+    pub static_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -46,11 +50,15 @@ impl Config {
             .with_context(|| format!("DUCKPORT_VIEWER_LISTEN is not host:port: {listen_raw}"))?;
 
         let password = get("DUCKPORT_VIEWER_PASSWORD").filter(|s| !s.is_empty());
+        let static_dir = get("DUCKPORT_VIEWER_STATIC_DIR")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| PathBuf::from(s.trim()));
 
         Ok(Self {
             flight_uri,
             listen,
             password,
+            static_dir,
         })
     }
 }

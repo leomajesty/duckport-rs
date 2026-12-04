@@ -25,7 +25,8 @@ Usage: duckport-viewer [--version | --help]
 Configuration comes from the environment (normally /opt/duckport/server.env):
   DUCKPORT_LISTEN_ADDR      duckport-server address (a wildcard host means loopback)
   DUCKPORT_VIEWER_LISTEN    where the viewer listens (default 0.0.0.0:8816)
-  DUCKPORT_VIEWER_PASSWORD  HTTP Basic password, any user name (default: none)";
+  DUCKPORT_VIEWER_PASSWORD  HTTP Basic password, any user name (default: none)
+  DUCKPORT_VIEWER_STATIC_DIR  serve the page files from this directory (front-end work)";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -63,6 +64,9 @@ async fn main() -> Result<()> {
         password = cfg.password.is_some(),
         "duckport-viewer starting"
     );
+    if let Some(dir) = &cfg.static_dir {
+        tracing::warn!(dir = %dir.display(), "serving page files from disk (DUCKPORT_VIEWER_STATIC_DIR), not the built-in copies");
+    }
     let state = app::AppState::new(cfg)?;
     axum::serve(listener, app::router(state))
         .with_graceful_shutdown(shutdown())
