@@ -65,6 +65,7 @@ duckport-rs/
 │   ├── airport/                  # airport-rs (vendored fork, Arrow 58)
 │   │   ├── src/                  # Airport 协议的通用 server/catalog trait 实现
 │   │   └── README.md             # 原库说明
+│   ├── duckport-viewer/          # 只读网页查看器（单个二进制，页面和 uPlot 编译进去）
 │   └── duckport-server/          # duckport 服务端二进制
 │       └── src/
 │           ├── main.rs           # 入口：加载 config → 构建 Backend → 启动 tonic
@@ -200,7 +201,40 @@ duckport retention set usdt_perp_1m 120   # 只保留最近 120 天（需 DUCKPO
 duckport retention status           # 保留策略与最近一次执行结果
 sudo duckport doctor                # 只读：对照当前版本的期望状态检查库、系统表和插件版本（--deep 全表查重，--json）
 sudo duckport upgrade               # 升级：服务端 → 插件 → 数据对齐（--plan 只看计划，--proxy 走代理）；见 upgrade.md
+sudo duckport start viewer          # 启用只读网页查看器（默认 :8816），stop viewer 停用
 ```
+
+### 网页查看器（duckport-viewer）
+
+`duckport-viewer` 是随服务端一起发布的只读网页，在浏览器里看 `data` 下的表：
+
+- **概览**：各表水位、滞后和状态（与 `duckport status` 同口径），表清单（估计行数、写入插件和版本、周期）。
+- **表浏览**：列结构和明细，可按 symbol 和时间区间筛选，导出 CSV。
+- **图表**：有 `open/high/low/close` 的表画 K 线和成交量，其他带时间列的表按数值列画折线（最多 3 个 symbol）；周期自动选，拖选放大。
+
+`deploy.sh` 会装好 binary 和服务但不启用，`sudo duckport start viewer` 启用（开机自启），`sudo duckport stop viewer` 停用；`duckport logs viewer` 看日志。
+
+它只调用 `duckport.query`，没有写路径，也没有自由 SQL 输入框：每条查询都由固定模板生成，带时间区间和 LIMIT，同时最多 2 条（给 ingestor 留出读连接），结果缓存 30 秒。大表（估计超过 500 万行）不带 symbol 时明细区间最长 1 天、带 symbol 时最长 31 天；图表最多 5000 个点，超过时自动加大周期。服务端只对公网来源限制查询时长，本机来的查询不受限，这些限额是 viewer 自己的。
+
+配置写在 `server.env` 里（改完 `duckport restart viewer`）：
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `DUCKPORT_VIEWER_LISTEN` | `0.0.0.0:8816` | 网页监听地址；只给本机用时改成 `127.0.0.1:8816` |
+| `DUCKPORT_VIEWER_PASSWORD` | 空 | HTTP Basic 口令（用户名任意）；空表示不设口令 |
+| `DUCKPORT_VIEWER_LOG` | `info` | 日志级别（tracing 过滤语法） |
+| `DUCKPORT_VIEWER_STATIC_DIR` | 空 | 改前端用：从这个目录读页面文件，不用编译进二进制的那份。生产不要设 |
+
+页面文件在 `crates/duckport-viewer/static/`，编译时打包进二进制：`index.html`、`app.js`（路由、概览、表浏览、图表页的控件）、`charts.js`（K 线和折线的绘制，基于 uPlot）、`app.css`。改前端不必每次重编：
+
+```bash
+DUCKPORT_LISTEN_ADDR=127.0.0.1:8815 DUCKPORT_VIEWER_LISTEN=127.0.0.1:18816 \
+DUCKPORT_VIEWER_STATIC_DIR=crates/duckport-viewer/static cargo run -p duckport-viewer
+```
+
+设了 `DUCKPORT_VIEWER_STATIC_DIR` 后每次请求都从这个目录现读，改完刷新浏览器即可；目录里缺的文件用内置的那份。只放行上面列出的文件。systemd 下 viewer 以临时用户运行、看不到 `/root` 和 `/home`，所以这个目录要放在别处。改好后照常提交，跟下一次发版进二进制。
+
+viewer 按 `DUCKPORT_LISTEN_ADDR` 连本机的服务端（`0.0.0.0` 时连 `127.0.0.1`）。不设口令时，能访问这个端口的人都能看到库里的数据；`server.env` 对本机用户可读，口令也写在里面。`duckport-viewer --version` / `--help` 只打印信息，不会启动服务。
 
 插件的起始日期（实例配置里的 `START_DATE`，没有时取 `data.watermark.start_time`）比 retention 的 cutoff 早得多时，补历史拉进来的大部分数据会被随后的 retention 删掉，而且删除后库文件不会变小。`duckport retention set`、`duckport loadhist`、`duckport config`、`duckport install`、`duckport start` 会在这种情况下提醒（`loadhist` 和 `start` 在终端里还会先确认），`duckport doctor` 显示为 R2 提示。还没被任何实例写过的表（新实例、或实例新加的数据源）在首次启动前就会按该实例的 `START_DATE` 检查。没有设置 `START_DATE` 的实例会从插件自己的默认起点补历史（例如 binance-funding 默认从 2009-01-03 开始），差距无法计算，同样会提醒。判定标准：被删掉的天数超过保留的天数，且至少 30 天；建议把 `START_DATE` 设为 cutoff 前 7 天左右。
 

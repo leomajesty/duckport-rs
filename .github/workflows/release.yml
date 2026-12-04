@@ -21,9 +21,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-22.04
-            artifact: duckport-server-linux-x86_64
+            suffix: linux-x86_64
           - os: macos-15
-            artifact: duckport-server-macos-aarch64
+            suffix: macos-aarch64
 
     runs-on: ${{ matrix.os }}
 
@@ -48,17 +48,27 @@ jobs:
             target
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Build release binary
-        run: cargo build --release --bin duckport-server
+      # duckport-viewer (read-only web UI) ships in the same release; deploy.sh installs both.
+      # Tags from before the viewer existed (rebuilt through workflow_dispatch) have no such crate.
+      - name: Build release binaries
+        run: |
+          cargo build --release --bin duckport-server
+          if [ -d crates/duckport-viewer ]; then cargo build --release --bin duckport-viewer; fi
 
-      - name: Rename binary
-        run: cp target/release/duckport-server ${{ matrix.artifact }}
+      - name: Rename binaries
+        run: |
+          cp target/release/duckport-server duckport-server-${{ matrix.suffix }}
+          if [ -f target/release/duckport-viewer ]; then
+            cp target/release/duckport-viewer duckport-viewer-${{ matrix.suffix }}
+          fi
 
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          files: ${{ matrix.artifact }}
+          files: |
+            duckport-server-${{ matrix.suffix }}
+            duckport-viewer-${{ matrix.suffix }}
           # a published binary is never replaced: deploy.sh compares its sha256
           overwrite_files: false
           generate_release_notes: true

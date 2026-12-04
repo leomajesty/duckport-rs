@@ -7,10 +7,10 @@
 #   duckport rm      <实例名>            # 删除实例
 #   duckport config  <实例名>            # 编辑实例配置
 #   duckport status                      # 服务总览 + 水位
-#   duckport start   [<实例>|all]        # 启动（默认 server）
-#   duckport stop    [<实例>|all]        # 停止（默认 all）
+#   duckport start   [<实例>|all]        # 启动（默认 server）；viewer = 启用只读网页查看器
+#   duckport stop    [<实例>|all]        # 停止（默认 all）；viewer = 停用网页查看器
 #   duckport restart [<实例>|all]        # 重启（默认 all）
-#   duckport logs    <实例>|server|all   # 实时日志
+#   duckport logs    <实例>|server|viewer|all   # 实时日志
 #   duckport update  <实例名> [--proxy URL]  # 更新插件（自动判断本地/GitHub）
 #   duckport loadhist <实例> [参数...]   # 补历史数据（参数传给插件的 loadhist）
 #   duckport sync --from HOST:PORT       # 从另一台 duckport 追平已有表的水位
@@ -44,6 +44,8 @@ DEPLOY_BIN="$DEPLOY_OPT/bin"
 SVC_PREFIX="$(cat "$DEPLOY_OPT/unit_prefix" 2>/dev/null || echo duckport)"
 SVC_SERVER="${SVC_PREFIX}-server"
 SVC_INGESTOR="${SVC_PREFIX}-ingestor"
+# 只读网页查看器（与服务端同一个 release，deploy.sh 安装但不启用）
+SVC_VIEWER="${SVC_PREFIX}-viewer"
 INGESTORS_DIR="$DEPLOY_OPT/ingestors"
 # 从 deploy.sh 写入的持久化路径读取，回退到平台默认值
 REPO_DIR="$(cat "$DEPLOY_OPT/repo_dir" 2>/dev/null || echo "$_DEFAULT_REPO")"
@@ -75,6 +77,7 @@ _uv_install() {
 _svc_label() {
   case "$1" in
     "$SVC_SERVER")       echo "com.duckport.server" ;;
+    "$SVC_VIEWER")       echo "com.duckport.viewer" ;;
     "$SVC_INGESTOR"@*)   echo "com.duckport.ingestor.${1#"$SVC_INGESTOR"@}" ;;
     *)                   echo "com.duckport.$1" ;;
   esac
@@ -187,6 +190,66 @@ _server_port() {
   addr="${addr:-0.0.0.0:50051}"
   port="${addr##*:}"
   echo "${port:-50051}"
+}
+
+# ─── viewer（只读网页查看器）──────────────────────────────────────────────────
+# deploy.sh 随服务端安装 duckport-viewer 和它的 unit，但不启用。duckport start viewer 启用
+# （Linux 上 systemctl enable，开机自启），duckport stop viewer 停用。start/stop all 只管已启用的。
+
+_viewer_installed() { [[ -x "$DEPLOY_BIN/duckport-viewer" ]]; }
+
+_viewer_enabled() {
+  if [[ "$OS" == "Linux" ]]; then
+    systemctl is-enabled -q "$SVC_VIEWER" 2>/dev/null
+  else
+    [[ -f "$DEPLOY_OPT/viewer_enabled" ]]
+  fi
+}
+
+_viewer_listen() {
+  local addr
+  addr=$(_server_env DUCKPORT_VIEWER_LISTEN)
+  echo "${addr:-0.0.0.0:8816}"
+}
+
+_viewer_version() {
+  # 与 duckport-server 不同，duckport-viewer 的 --version 只打印版本，不启动服务
+  "$DEPLOY_BIN/duckport-viewer" --version 2>/dev/null | awk '{print $2}'
+}
+
+_viewer_start() {
+  if ! _viewer_installed; then
+    echo -e "${RED}没有安装 duckport-viewer（${DEPLOY_BIN}/duckport-viewer）：执行 duckport upgrade 升级到带 viewer 的版本${NC}"
+    exit 1
+  fi
+  if [[ "$OS" == "Linux" ]]; then
+    systemctl enable "$SVC_VIEWER" 2>/dev/null || true
+  else
+    touch "$DEPLOY_OPT/viewer_enabled"
+  fi
+  _svc_start "$SVC_VIEWER"
+  local listen
+  listen=$(_viewer_listen)
+  echo -e "  ${GREEN}✓${NC} duckport-viewer started  ${DIM}http://${listen/0.0.0.0/<本机地址>}/${NC}"
+  if [[ -z "$(_server_env DUCKPORT_VIEWER_PASSWORD)" && "$listen" != 127.* && "$listen" != localhost:* ]]; then
+    echo -e "  ${DIM}未设访问口令：能访问 ${listen##*:} 端口的人都能只读查看数据（server.env 的 DUCKPORT_VIEWER_PASSWORD 可设口令）${NC}"
+  fi
+}
+
+# 参数 1：停用（不再开机自启，start all 也不再启动它）；0：只停止
+_viewer_stop() {
+  local disable="${1:-0}"
+  _svc_stop "$SVC_VIEWER"
+  if [[ "$disable" == "1" ]]; then
+    if [[ "$OS" == "Linux" ]]; then
+      systemctl disable "$SVC_VIEWER" 2>/dev/null || true
+    else
+      rm -f "$DEPLOY_OPT/viewer_enabled"
+    fi
+    echo -e "  ${DIM}○${NC} duckport-viewer stopped（已停用）"
+  else
+    echo -e "  ${DIM}○${NC} duckport-viewer stopped"
+  fi
 }
 
 # 带 pyarrow 的 Python：优先用第一个 ingestor 实例的 venv，回退到系统 python3
@@ -308,6 +371,15 @@ cmd_status() {
   fi
   printf "  %-22s " "$SVC_SERVER"
   echo -e "$sv_label  ${DIM}:${server_port}${NC}${version_label}"
+  local vw_state
+  vw_state=$(_svc_is_active "$SVC_VIEWER")
+  if _viewer_installed && { [[ "$vw_state" == "active" ]] || _viewer_enabled; }; then
+    local vw_label vw_ver
+    if [[ "$vw_state" == "active" ]]; then vw_label="${GREEN}● active${NC}"; else vw_label="${YELLOW}○ ${vw_state}${NC}"; fi
+    vw_ver=$(_viewer_version)
+    printf "  %-22s " "$SVC_VIEWER"
+    echo -e "$vw_label  ${DIM}:$(_viewer_listen | sed 's/.*://')${NC}${vw_ver:+  ${DIM}v${vw_ver}${NC}}"
+  fi
 
   echo -e "\n${BOLD}Ingestors${NC}"
   local instances
@@ -603,6 +675,11 @@ cmd_start() {
   _require_root
   local arg="${1:-server}"
 
+  if [[ "$arg" == "viewer" ]]; then
+    _viewer_start
+    return
+  fi
+
   if [[ "$arg" == "all" ]] || [[ "$arg" == "server" ]]; then
     _svc_start "$SVC_SERVER"
     echo -e "  ${GREEN}✓${NC} duckport-server started"
@@ -632,6 +709,10 @@ cmd_start() {
     _svc_start "$SVC_INGESTOR@$inst"
     echo -e "  ${GREEN}✓${NC} duckport-ingestor@$inst started"
   done <<< "$instances"
+
+  if [[ "$arg" == "all" ]] && _viewer_installed && _viewer_enabled; then
+    _viewer_start
+  fi
 }
 
 cmd_stop() {
@@ -644,6 +725,11 @@ cmd_stop() {
     return
   fi
 
+  if [[ "$arg" == "viewer" ]]; then
+    _viewer_stop 1
+    return
+  fi
+
   local instances
   instances=$(_resolve_instances "$arg")
   while IFS= read -r inst; do
@@ -653,6 +739,7 @@ cmd_stop() {
   done <<< "$instances"
 
   if [[ "$arg" == "all" ]]; then
+    if [[ "$(_svc_is_active "$SVC_VIEWER")" == "active" ]]; then _viewer_stop 0; fi
     _svc_stop "$SVC_SERVER"
     echo -e "  ${DIM}○${NC} duckport-server stopped"
   fi
@@ -661,6 +748,11 @@ cmd_stop() {
 cmd_restart() {
   _require_root
   local arg="${1:-all}"
+  if [[ "$arg" == "viewer" ]]; then
+    _viewer_stop 0
+    _viewer_start
+    return
+  fi
   cmd_stop "$arg"
   sleep 1
   cmd_start "$arg"
@@ -671,15 +763,18 @@ cmd_restart() {
 cmd_logs() {
   local target="${1:-}"
   if [[ -z "$target" ]]; then
-    echo "用法: duckport logs <实例名>|server|all"; exit 1
+    echo "用法: duckport logs <实例名>|server|viewer|all"; exit 1
   fi
 
   if [[ "$OS" == "Linux" ]]; then
     case "$target" in
       server)
         exec journalctl -u "$SVC_SERVER" -f --no-hostname -o short-iso ;;
+      viewer)
+        exec journalctl -u "$SVC_VIEWER" -f --no-hostname -o short-iso ;;
       all)
         local units=("-u" "$SVC_SERVER")
+        if _viewer_installed; then units+=("-u" "$SVC_VIEWER"); fi
         while IFS= read -r inst; do
           [[ -n "$inst" ]] && units+=("-u" "$SVC_INGESTOR@$inst")
         done <<< "$(_list_instances)"
@@ -692,9 +787,13 @@ cmd_logs() {
     case "$target" in
       server)
         exec tail -f "$LOG_DIR/server.log" "$LOG_DIR/server.err" ;;
+      viewer)
+        touch "$LOG_DIR/viewer.log" "$LOG_DIR/viewer.err"
+        exec tail -f "$LOG_DIR/viewer.log" "$LOG_DIR/viewer.err" ;;
       all)
         # 收集所有日志文件（server + 所有已注册实例）
         local log_files=("$LOG_DIR/server.log" "$LOG_DIR/server.err")
+        if [[ -f "$LOG_DIR/viewer.log" ]]; then log_files+=("$LOG_DIR/viewer.log" "$LOG_DIR/viewer.err"); fi
         while IFS= read -r inst; do
           [[ -n "$inst" ]] || continue
           [[ -f "$LOG_DIR/$inst.log" ]] && log_files+=("$LOG_DIR/$inst.log")
@@ -1376,13 +1475,14 @@ _server_log_tail() {
 }
 
 _upgrade_server_and_plugins() {
-  local want port before after running inst v0 v1 restart=()
+  local want port before after viewer_before running inst v0 v1 restart=()
   want="${to#v}"
   [[ -n "$want" ]] || want=$(_repo_version)
   port=$(_server_port)
 
   echo -e "\n${BOLD}▶ 1/3 服务端${NC}（目标 v${want}）"
   before=$(_md5 "$DEPLOY_BIN/duckport-server")
+  viewer_before=$(_md5 "$DEPLOY_BIN/duckport-viewer" || true)   # 还没装过 viewer 时为空
   DEPLOY_OPT="$DEPLOY_OPT" DUCKPORT_UNIT_PREFIX="$SVC_PREFIX" RELEASE_TAG="v${want}" bash "$REPO_DIR/deploy.sh"
   after=$(_md5 "$DEPLOY_BIN/duckport-server")
   running=$(_server_version "$port")
@@ -1447,6 +1547,14 @@ _upgrade_server_and_plugins() {
   done
   _start_stopped_ingestors
   trap - EXIT
+
+  # viewer 不依赖服务端进程，服务端重启不影响它；只在它自己的 binary 变了、且正在运行时重启
+  if [[ "$(_md5 "$DEPLOY_BIN/duckport-viewer")" != "$viewer_before" \
+        && "$(_svc_is_active "$SVC_VIEWER")" == "active" ]]; then
+    _svc_stop "$SVC_VIEWER"
+    _svc_start "$SVC_VIEWER"
+    echo -e "  ${GREEN}✓${NC} restarted duckport-viewer（v$(_viewer_version)）"
+  fi
 }
 
 _upgrade_plan_stages() {
@@ -1903,10 +2011,10 @@ ${BOLD}插件管理：${NC}
 
 ${BOLD}服务控制：${NC}
   duckport ${CYAN}status${NC}                        服务总览 + 数据水位
-  duckport ${CYAN}start${NC}   [实例名|server|all]    启动（默认 server）
-  duckport ${CYAN}stop${NC}    [实例名|all]           停止（默认 all）
-  duckport ${CYAN}restart${NC} [实例名|all]           重启（默认 all）
-  duckport ${CYAN}logs${NC}    <实例名|server|all>    实时日志
+  duckport ${CYAN}start${NC}   [实例名|server|viewer|all]  启动（默认 server）；viewer：启用只读网页查看器
+  duckport ${CYAN}stop${NC}    [实例名|viewer|all]   停止（默认 all）；viewer：停用网页查看器
+  duckport ${CYAN}restart${NC} [实例名|viewer|all]   重启（默认 all）
+  duckport ${CYAN}logs${NC}    <实例名|server|viewer|all>  实时日志
 
 ${BOLD}数据操作：${NC}
   duckport ${CYAN}loadhist${NC} <实例名>              补历史数据（必须指定实例）

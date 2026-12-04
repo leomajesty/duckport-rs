@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>duckport viewer</title>
+<link rel="stylesheet" href="/static/vendor/uPlot.min.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/">duckport viewer</a>
+  <nav id="nav">
+    <a href="#/" data-v="overview">概览</a>
+    <a href="#/table" data-v="table">表浏览</a>
+    <a href="#/chart" data-v="chart">图表</a>
+  </nav>
+  <span id="health" class="health"></span>
+</header>
+<main id="view"></main>
+<script src="/static/vendor/uPlot.iife.min.js"></script>
+<script src="/static/charts.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
