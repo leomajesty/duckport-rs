@@ -233,6 +233,42 @@
       }
     ]
   },
+  "binance-long-short-ratio": {
+    "repo": "https://github.com/sjmc-quant/duckport-binance-long-short-ratio",
+    "description": "Binance USD-M long/short ratios for USDT perps (5-minute)",
+    "exec": "binance-long-short-ratio",
+    "default_instance": "binance-lsr-5m",
+    "config": [
+      {
+        "name": "METRICS",
+        "label": "指标 top_account/global_account/top_position",
+        "default": "",
+        "empty_hint": "留空 = 全部三项"
+      },
+      {
+        "name": "SYMBOL_TYPES",
+        "label": "合约范围（如 crypto,-Meme）",
+        "default": "",
+        "empty_hint": "留空 = 全部 USDT 永续"
+      },
+      {
+        "name": "PROXY_URLS",
+        "label": "代理池（逗号分隔，direct=直连）",
+        "default": "",
+        "empty_hint": "留空直连"
+      },
+      {
+        "name": "REQUESTS_PER_5M",
+        "label": "每个代理每 5 分钟请求上限",
+        "default": "800"
+      },
+      {
+        "name": "START_DATE",
+        "label": "历史起点",
+        "default": "2021-01-01"
+      }
+    ]
+  },
   "okx-ingestor": {
     "repo": "https://github.com/sjmc-quant/duckport-okx-ingestor",
     "description": "OKX USDT perpetual and spot K-line ingestor",
